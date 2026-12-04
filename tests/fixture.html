@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>B站竖屏优化 · 本地回归测试</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #25282d; background: #fff; font: 14px/1.6 system-ui, sans-serif; }
+    .bili-header { height: 64px; position: sticky; top: 0; z-index: 20; background: #fff; border-bottom: 1px solid #eee; padding: 16px 32px; }
+    .bili-header strong { color: #00a1d6; font-size: 20px; }
+    #mirror-vdcon { display: flex; align-items: flex-start; gap: 30px; width: calc(100% - 152px); margin: auto; }
+    .left-container, .playlist-container--left { flex: 1 0 640px; min-width: 640px; }
+    .video-info-container { height: 104px; padding-top: 22px; }
+    h1 { margin: 0 0 10px; font-size: 20px; }
+    .meta { font-size: 12px; color: #8b8e93; }
+    #playerWrap { position: relative; height: auto; }
+    #playerWrap::before { content: ''; display: block; padding-top: calc(100% * 9 / 16 + 46px); }
+    #playerWrap[data-bpv-active]::before { display: none; }
+    #playerWrap > #bilibili-player { position: absolute; inset: 0; }
+    #bilibili-player, .bpx-docker, .bpx-player-container, .bpx-player-primary-area { height: 100%; }
+    .bpx-player-container { position: relative; background: #000; }
+    .bpx-player-primary-area { display: flex; flex-direction: column; }
+    .bpx-player-video-area { position: relative; flex: 1; height: calc(100% - 46px); min-height: 0; }
+    .bpx-player-video-perch { display: flex; position: relative; height: 100%; width: 100%; }
+    .bpx-player-video-wrap { height: 100%; width: 100%; }
+    .bpx-player-video-wrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .bpx-player-control-wrap { position: absolute; bottom: 0; left: 0; width: 100%; height: 42px; color: #fff; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: linear-gradient(transparent, #0009); }
+    .bpx-player-control-wrap button { background: #20252b; color: #fff; border: 1px solid #ffffff40; }
+    .bpx-player-sending-area { height: 46px; flex-shrink: 0; background: #fafafa; display: flex; align-items: center; padding: 0 12px; gap: 12px; color: #666; border: 1px solid #eee; }
+    .bpx-player-sending-area input { flex: 1; }
+    #arc_toolbar_report { padding: 16px 0; border-bottom: 1px solid #eee; }
+    #comments { min-height: 1200px; padding: 24px 0; }
+    .right-container, .playlist-container--right { width: 350px; flex-shrink: 0; padding-top: 0; }
+    .up-info-container { height: 108px; display: flex; gap: 12px; align-items: center; }
+    .up-avatar { flex: 0 0 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; background: #e6f7fc; color: #00a1d6; font-weight: bold; }
+    .up-detail { flex: 1; }
+    .up-detail small { display: block; color: #8b8e93; margin-bottom: 5px; }
+    .card { border: 1px solid #e6e8eb; border-radius: 8px; padding: 16px; margin-bottom: 16px; background: #fafbfc; }
+    .card h2 { margin: 0 0 12px; font-size: 16px; }
+    button { font: inherit; cursor: pointer; padding: 5px 10px; border: 1px solid #d7dce1; border-radius: 5px; background: #fff; }
+    .actions, #menus { display: flex; gap: 8px; flex-wrap: wrap; }
+    #menus { flex-direction: column; margin-top: 12px; }
+    #status { font-weight: 600; margin: 12px 0; }
+    #results { padding-left: 22px; font-size: 12px; }
+    #results .pass { color: #087849; }
+    #results .fail { color: #b51f32; }
+    .bpx-player-container[data-screen="web"], .bpx-player-container[data-screen="full"] { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 30; }
+    .bpx-player-container:fullscreen { width: 100%; height: 100%; }
+  </style>
+  <script>
+    // 模拟油猴持久存储，便于验证刷新和跨播放入口后仍记住独立开关。
+    let fixtureSavedSettings = {};
+    try { fixtureSavedSettings = JSON.parse(localStorage.getItem('bpv.fixture.settings') || '{}'); } catch {}
+    window.fixtureSettings = new Map(Object.entries({ 'bpv.autoFocus': false, ...fixtureSavedSettings }));
+    window.fixtureMenus = new Map();
+    window.fixtureNextMenu = 0;
+    window.GM_getValue = (key, fallback) => fixtureSettings.has(key) ? fixtureSettings.get(key) : fallback;
+    window.GM_setValue = (key, value) => {
+      fixtureSettings.set(key, value);
+      localStorage.setItem('bpv.fixture.settings', JSON.stringify(Object.fromEntries(fixtureSettings)));
+    };
+    window.GM_registerMenuCommand = (label, callback) => {
+      const id = ++fixtureNextMenu;
+      fixtureMenus.set(id, { label, callback });
+      window.renderFixtureMenus?.();
+      return id;
+    };
+    window.GM_unregisterMenuCommand = id => { fixtureMenus.delete(id); window.renderFixtureMenus?.(); };
+  </script>
+  <script src="/bilibili-portrait-player.user.js"></script>
+</head>
+<body>
+  <header class="bili-header"><strong>bilibili</strong>　竖屏播放器本地测试　<span id="viewport"></span></header>
+  <main id="mirror-vdcon" class="video-container-v1">
+    <section class="left-container">
+      <div id="viewbox_report" class="video-info-container"><h1>竖屏视频的完整画面与原生播放器布局</h1><div class="meta video-info-detail-list"><span>1.2万播放</span><span>2026-12-03 12:00:00</span><span>测试视频由本地 Canvas 生成</span></div></div>
+      <div id="playerWrap" class="player-wrap"></div>
+      <div id="arc_toolbar_report" class="video-toolbar-container">点赞　投币　收藏　分享</div>
+      <div id="comments"><h2>评论区</h2><p>用于验证播放区域增高后，评论位置和滚动仍然正常。</p></div>
+    </section>
+    <aside class="right-container">
+      <div class="up-panel-container"><div class="up-info-container"><div class="up-avatar">UP</div><div class="up-detail"><strong>测试 UP 主</strong><small>这里是作者简介</small><button type="button">＋ 关注</button></div></div></div>
+      <div class="card"><h2>回归测试</h2><div class="actions"><button id="run-tests">运行回归测试</button><button id="portrait">竖屏 360×640</button><button id="landscape">横屏 640×360</button><button id="square">正方形</button><button id="replace">替换播放器</button></div><div id="status">尚未运行</div><ol id="results"></ol></div>
+      <div class="card"><h2>油猴菜单模拟</h2><div id="menus"></div></div>
+      <div class="card"><h2>尺寸记录</h2><pre id="dimensions"></pre></div>
+    </aside>
+  </main>
+  <script type="module" src="/tests/harness.js"></script>
+</body>
+</html>
