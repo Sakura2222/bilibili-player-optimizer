@@ -79,6 +79,11 @@ def check_saved_switches(browser, origin):
         wait_media(640, 360, False)
         checks.append({'name': 'Independent choices carry back to the regular video page', 'passed': True})
 
+        page.get_by_role('button', name='弹幕跳转提示：开', exact=True).click()
+        page.reload(wait_until='load')
+        page.get_by_role('button', name='弹幕跳转提示：关', exact=True).wait_for()
+        checks.append({'name': 'Danmaku hint switch survives reload independently of enlargement', 'passed': True})
+
         # Existing users have only the old global switch and height setting.
         page.evaluate("() => localStorage.setItem('bpv.fixture.settings', JSON.stringify({'bpv.enabled': false, 'bpv.heightPercent': 80, 'bpv.autoFocus': false}))")
         page.reload(wait_until='load')
@@ -93,7 +98,7 @@ def check_saved_switches(browser, origin):
         checks.append({'name': 'Saved switch verification', 'passed': False, 'error': str(error), 'pageErrors': errors})
     finally:
         context.close()
-    report = {'version': '0.2.5', 'storage': 'GM API stub backed by fixture localStorage', 'checks': checks}
+    report = {'version': '0.3.0', 'storage': 'GM API stub backed by fixture localStorage', 'checks': checks}
     (ROOT / 'tests' / 'switch-persistence-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(report, ensure_ascii=True), flush=True)
     return all(item['passed'] for item in checks)

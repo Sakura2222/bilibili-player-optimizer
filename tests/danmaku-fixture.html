@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>弹幕时间跳转 · 浏览器测试</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.5 system-ui; color: #30343a; }
+    .bili-header { height: 64px; position: sticky; top: 0; z-index: 100; background: #fff; padding: 18px; border-bottom: 1px solid #ddd; }
+    #mirror-vdcon { display: flex; gap: 24px; margin: 0 76px; }
+    .left-container, .playlist-container--left { width: 70%; position: relative; min-width: 600px; }
+    .right-container, .playlist-container--right { width: 320px; pointer-events: none; }
+    .right-container > *, .playlist-container--right > * { pointer-events: auto; }
+    .video-info-container { height: 104px; padding: 20px 0; }
+    h1 { margin: 0; font-size: 20px; }
+    #playerWrap { height: 450px; position: relative; }
+    #bilibili-player, .bpx-docker, .bpx-player-container, .bpx-player-primary-area { height: 100%; }
+    .bpx-player-container { position: relative; background: #163b4c; color: white; }
+    .bpx-player-primary-area { display: flex; flex-direction: column; }
+    .bpx-player-video-area { flex: 1; position: relative; min-height: 0; }
+    .bpx-player-video-perch, .bpx-player-video-wrap, video { width: 100%; height: 100%; }
+    .bpx-player-control-wrap { position: absolute; bottom: 0; padding: 12px; }
+    .bpx-player-sending-area { height: 46px; flex-shrink: 0; background: #eee; color: #333; padding: 10px; }
+    .up-panel-container { height: 108px; padding: 24px 12px; background: #f7f9fc; }
+    .dm-info-row { display: grid; grid-template-columns: 50px 1fr 70px; gap: 4px; border-bottom: 1px solid #ddd; padding: 6px; }
+    .dm-info-date { color: #999; }
+    .bpx-player-row-dm-wrap { position: absolute; top: 20px; color: white; }
+    .bui-collapse-header { padding: 12px; background: #eee; }
+    .bui-collapse-wrap-folded .bui-collapse-body { display: none; }
+    #comments { min-height: 1200px; padding: 20px; }
+    #menus { display: grid; gap: 5px; margin-top: 12px; }
+  </style>
+  <script>
+    window.fixtureSettings = new Map([['bpv.autoFocus', false]]);
+    window.fixtureMenus = new Map(); let nextMenu = 0;
+    window.GM_getValue = (key, fallback) => fixtureSettings.has(key) ? fixtureSettings.get(key) : fallback;
+    window.GM_setValue = (key, value) => fixtureSettings.set(key, value);
+    window.GM_registerMenuCommand = (label, callback) => { const id = ++nextMenu; fixtureMenus.set(id, {label,callback}); window.renderFixtureMenus?.(); return id; };
+    window.GM_unregisterMenuCommand = id => { fixtureMenus.delete(id); window.renderFixtureMenus?.(); };
+  </script>
+  <script src="/bilibili-portrait-player.user.js"></script>
+</head>
+<body>
+  <header class="bili-header">弹幕时间线索测试 · 使用本地静音媒体</header>
+  <main id="mirror-vdcon">
+    <section class="left-container">
+      <div id="viewbox_report" class="video-info-container"><h1>疑似广告结束 · 选择后跳转</h1><div class="video-info-meta">测试弹幕不是广告识别结论</div></div>
+      <div id="playerWrap"><div id="bilibili-player"><div class="bpx-docker bpx-docker-major"><div class="bpx-player-container" data-screen="normal"><div class="bpx-player-primary-area">
+        <div class="bpx-player-video-area"><div class="bpx-player-video-perch"><div class="bpx-player-video-wrap"><video muted preload="auto" src="/tests/seekable.wav"></video></div></div><div class="bpx-player-row-dm-wrap"></div><div class="bpx-player-control-wrap"><span class="bpx-player-ctrl-time-current">00:00</span> / <span class="bpx-player-ctrl-time-duration">12:00</span><input class="bpx-player-ctrl-time-seek" hidden></div></div>
+        <div class="bpx-player-sending-area">弹幕输入栏</div>
+      </div></div></div></div></div>
+      <div class="video-toolbar-container">点赞 · 投币 · 收藏</div><div id="comments">评论区</div>
+    </section>
+    <aside class="right-container">
+      <div class="up-panel-container">测试 UP 主</div>
+      <div class="bui-collapse-wrap"><div class="bui-collapse-header"><span class="bui-dropdown-name">弹幕列表</span><button class="bui-collapse-arrow">展开/收起</button></div><div class="bui-collapse-body"><div class="bpx-player-dm-container"></div></div></div>
+      <div id="menus"></div>
+    </aside>
+  </main>
+  <script>
+    if (location.pathname.startsWith('/list/watchlater')) {
+      document.querySelector('.left-container').className = 'playlist-container--left';
+      document.querySelector('.right-container').className = 'playlist-container--right';
+      document.querySelector('.video-info-container').removeAttribute('id');
+    }
+    // 音频文件提供可 seek 的真实 HTMLVideoElement；尺寸只用于布局测试。
+    const video = document.querySelector('video');
+    Object.defineProperty(video, 'videoWidth', { get: () => 640, configurable: true });
+    Object.defineProperty(video, 'videoHeight', { get: () => 360, configurable: true });
+    video.addEventListener('timeupdate', () => { document.querySelector('.bpx-player-ctrl-time-current').textContent = `${Math.floor(video.currentTime/60).toString().padStart(2,'0')}:${Math.floor(video.currentTime%60).toString().padStart(2,'0')}`; });
+    document.querySelector('.bpx-player-ctrl-time-seek').addEventListener('keydown', e => { if(e.key==='Enter') video.currentTime = e.target.value.split(':').reduce((n,p)=>n*60+Number(p),0); });
+    document.querySelector('.bui-collapse-arrow').onclick = () => document.querySelector('.bui-collapse-wrap').classList.toggle('bui-collapse-wrap-folded');
+    window.renderFixtureMenus = () => document.getElementById('menus').replaceChildren(...[...fixtureMenus.values()].map(({label,callback})=>{const b=document.createElement('button'); b.textContent=label; b.onclick=callback; return b;}));
+    renderFixtureMenus();
+    window.fixtureRows = rows => {
+      const list = document.querySelector('.bpx-player-dm-container');
+      list.replaceChildren(...rows.map(({time,text,date})=>{
+        const row=document.createElement('div'); row.className='dm-info-row';
+        for (const [className,value] of [['dm-info-time',time],['dm-info-dm',text],['dm-info-date',date||'12-04 15:00']]) {
+          const span=document.createElement('span'); span.className=className; span.textContent=value;
+          if(className==='dm-info-dm') span.title=value; row.appendChild(span);
+        }
+        return row;
+      }));
+    };
+  </script>
+</body>
+</html>

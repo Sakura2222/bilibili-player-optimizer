@@ -3,6 +3,7 @@
 .gitignore text eol=lf
 *.user.js text eol=lf
 *.js text eol=lf
+*.cjs text eol=lf
 *.html text eol=lf
 *.md text eol=lf
 *.py text eol=lf

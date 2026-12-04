@@ -795,11 +795,11 @@ async function runSuite() {
             script.onerror = reject;
             document.head.appendChild(script);
         });
-        assert(document.querySelectorAll('#bili-portrait-player-style').length === 1 && fixtureMenus.size === 6, '出现重复样式或菜单');
+        assert(document.querySelectorAll('#bili-portrait-player-style').length === 1 && fixtureMenus.size === 8, '出现重复样式或菜单');
     });
 
     window.scrollTo(0, 0);
-    const report = { date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()), version: '0.2.5', entry: entryKind, results, dimensions: measure(), failures: results.filter(r => !r.passed).length };
+    const report = { date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()), version: '0.3.0', entry: entryKind, results, dimensions: measure(), failures: results.filter(r => !r.passed).length };
     window.fixtureReport = report;
     document.body.dataset.tests = report.failures ? 'failed' : 'passed';
     status.textContent = `${results.length - report.failures}/${results.length} 项通过`;

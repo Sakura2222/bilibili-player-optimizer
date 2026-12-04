@@ -2,9 +2,12 @@
 
 import argparse
 import json
+import io
+import re
+import wave
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,8 +18,37 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == '/tests/seekable.wav':
+            # 可精确跳转的 12 分钟静音媒体，用原生 video.currentTime 验证点击行为。
+            output = io.BytesIO()
+            with wave.open(output, 'wb') as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(1)
+                audio.setframerate(8000)
+                audio.writeframes(b'\x80' * (8000 * 720))
+            data = output.getvalue()
+            start, end = 0, len(data) - 1
+            requested = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+            if requested:
+                start = int(requested.group(1))
+                end = min(end, int(requested.group(2))) if requested.group(2) else end
+                if start > end:
+                    self.send_error(416)
+                    return
+            self.send_response(206 if requested else 200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.send_header('Accept-Ranges', 'bytes')
+            if requested:
+                self.send_header('Content-Range', f'bytes {start}-{end}/{len(data)}')
+            self.send_header('Content-Length', str(end - start + 1))
+            self.end_headers()
+            try:
+                self.wfile.write(data[start:end + 1])
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass  # 浏览器可能在定位后主动取消上一段媒体请求。
+            return
         if path.startswith('/video/') or path.rstrip('/') == '/list/watchlater':
-            self.path = '/tests/fixture.html'
+            self.path = '/tests/danmaku-fixture.html' if 'danmaku-test' in parse_qs(urlsplit(self.path).query) else '/tests/fixture.html'
         return super().do_GET()
 
     def do_POST(self):
