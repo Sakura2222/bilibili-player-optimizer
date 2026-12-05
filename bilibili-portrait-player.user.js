@@ -1,16 +1,18 @@
 // ==UserScript==
 // @name         B站播放器显示优化
 // @namespace    bili-portrait-player.local
-// @version      0.3.1
-// @description  优化横竖屏播放器布局，支持稍后再看与独立放大开关，并根据弹幕时间线索提供手动跳转提示。
+// @version      0.4.0
+// @description  优化横竖屏播放器布局，支持稍后再看、弹幕时间线索手动跳转，并在动态页视频悬浮时提供后台新标签页打开按钮。
 // @author       Anon Tokyo (Sakura2222)
 // @homepageURL  https://github.com/Sakura2222/bilibili-player-optimizer
 // @supportURL   https://github.com/Sakura2222/bilibili-player-optimizer/issues
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/watchlater*
+// @match        https://t.bilibili.com/*
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_openInTab
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @noframes
@@ -56,6 +58,7 @@
         portraitEnabled: readSetting('portraitEnabled', true) !== false,
         landscapeEnabled: readSetting('landscapeEnabled', true) !== false,
         danmakuJumpEnabled: readSetting('danmakuJumpEnabled', true) !== false,
+        dynBgTabEnabled: readSetting('dynBgTabEnabled', true) !== false,
         autoFocus: readSetting('autoFocus', true) !== false,
         heightPercent: normalizePercent(readSetting('heightPercent', 100)),
     };
@@ -87,6 +90,7 @@
     const dynamicVars = new Map();
     const menuIds = [];
     const danmakuJump = createDanmakuJumpController();
+    const dynamicBgOpen = createDynamicBgOpenController();
 
     const css = `
         #playerWrap[${ACTIVE_ATTR}="true"] {
@@ -301,6 +305,67 @@
         #bpv-danmaku-jump .bpv-jump-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
         #bpv-danmaku-jump .bpv-jump-muted { color: var(--text3, #6d757d); font-size: 12px; margin: 5px 0; }
         #bpv-danmaku-jump ul { margin: 6px 0 0; padding-left: 16px; font-size: 12px; }
+        .bpv-dyn-open-relative { position: relative !important; }
+        .bpv-dyn-open-btn {
+            position: absolute !important;
+            top: var(--bpv-dyn-top, 6px) !important;
+            right: var(--bpv-dyn-right, 40px) !important;
+            width: var(--bpv-dyn-size, 28px) !important;
+            height: var(--bpv-dyn-size, 28px) !important;
+            box-sizing: border-box !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            border: 0 !important;
+            border-radius: 6px !important;
+            background: rgba(33, 33, 33, 0.8) !important;
+            color: #fff !important;
+            cursor: pointer !important;
+            z-index: 12 !important;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.18s ease, background-color 0.18s ease, transform 0.12s ease !important;
+        }
+        :is(.bili-dyn-card-video, .bili-dyn-card-pgc, .bili-dyn-card-ugc, .bili-dyn-card-archive, .bili-video-card):hover .bpv-dyn-open-btn,
+        .bpv-dyn-open-host:hover > .bpv-dyn-open-btn,
+        .bpv-dyn-open-btn:focus-visible {
+            opacity: 1 !important;
+            pointer-events: auto !important;
+        }
+        .bpv-dyn-open-btn:hover { background: rgba(20, 20, 20, 0.94) !important; }
+        .bpv-dyn-open-btn:active { transform: scale(0.94) !important; }
+        .bpv-dyn-open-btn[data-opened="true"] { background: rgba(0, 161, 214, 0.92) !important; }
+        .bpv-dyn-open-btn svg {
+            width: 16px !important;
+            height: 16px !important;
+            display: block !important;
+            flex-shrink: 0 !important;
+            pointer-events: none !important;
+        }
+        .bpv-dyn-open-btn .bpv-dyn-icon-ok { display: none !important; }
+        .bpv-dyn-open-btn[data-opened="true"] .bpv-dyn-icon-open { display: none !important; }
+        .bpv-dyn-open-btn[data-opened="true"] .bpv-dyn-icon-ok { display: block !important; }
+        .bpv-dyn-open-btn::after {
+            content: attr(data-tip);
+            position: absolute;
+            top: calc(100% + 4px);
+            right: 0;
+            padding: 2px 6px;
+            border-radius: 4px;
+            background: rgba(24, 25, 28, 0.9);
+            color: #fff;
+            font: 11px/16px system-ui, sans-serif;
+            white-space: nowrap;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.15s ease;
+        }
+        .bpv-dyn-open-btn:hover::after,
+        .bpv-dyn-open-btn[data-opened="true"]::after {
+            opacity: 1;
+        }
     `;
 
     // BEGIN DANMAKU TIME HELPERS — pure helpers, also exercised by the local tests.
@@ -663,6 +728,242 @@
         };
     }
 
+    function createDynamicBgOpenController() {
+        const COVER_SELECTOR = [
+            '.bili-dyn-card-video__cover',
+            '.bili-dyn-card-pgc__cover',
+            '.bili-dyn-card-ugc__cover',
+            '.bili-dyn-card-archive__cover',
+            '.bili-video-card__image--wrap',
+        ].join(', ');
+        const CARD_SELECTOR = [
+            '.bili-dyn-card-video',
+            '.bili-dyn-card-pgc',
+            '.bili-dyn-card-ugc',
+            '.bili-dyn-card-archive',
+            '.bili-video-card',
+            '.bili-dyn-content',
+            '.bili-dyn-item',
+        ].join(', ');
+        const WATCH_LATER_SELECTOR = [
+            '.bili-dyn-card-video__mark',
+            '.bili-dyn-card-ugc__mark',
+            '.bili-dyn-card-archive__mark',
+            '.bili-watch-later',
+            '.bili-watch-later--pip',
+            '.watch-later-video',
+            '[class*="watch-later"]',
+        ].join(', ');
+        const VIDEO_HREF_PATTERN = /\/(?:video\/(?:BV[0-9A-Za-z]+|av\d+)|bangumi\/play\/(?:ep|ss)\d+)/i;
+        const SVG_NS = 'http://www.w3.org/2000/svg';
+        const feedbackTimers = new WeakMap();
+        let listening = false;
+
+        function active() {
+            return settings.enabled && settings.dynBgTabEnabled && isDynamicFeedPage();
+        }
+
+        function normalizeVideoUrl(rawHref) {
+            if (!rawHref) return '';
+            try {
+                const url = new URL(rawHref, location.href);
+                if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+                const host = url.hostname.toLowerCase();
+                const allowed = host === 'bilibili.com' || host.endsWith('.bilibili.com')
+                    || (host === '127.0.0.1' && location.hostname === '127.0.0.1');
+                if (!allowed || !VIDEO_HREF_PATTERN.test(url.pathname)) return '';
+                return url.href;
+            } catch {
+                return '';
+            }
+        }
+
+        function resolveVideoUrl(cover) {
+            const direct = normalizeVideoUrl(cover.closest('a[href]')?.getAttribute('href'));
+            if (direct) return direct;
+            const card = cover.closest(CARD_SELECTOR) || cover.parentElement;
+            if (card) {
+                for (const anchor of card.querySelectorAll('a[href]')) {
+                    const candidate = normalizeVideoUrl(anchor.getAttribute('href'));
+                    if (candidate) return candidate;
+                }
+            }
+            for (const node of [cover, cover.querySelector(WATCH_LATER_SELECTOR), card]) {
+                const bvid = node?.getAttribute?.('data-bvid') || node?.getAttribute?.('bvid') || '';
+                if (/^BV[0-9A-Za-z]{10}$/.test(bvid)) {
+                    return `${location.protocol === 'http:' ? 'http:' : 'https:'}//www.bilibili.com/video/${bvid}/`;
+                }
+            }
+            return '';
+        }
+
+        function findHoveredCover(target) {
+            if (!(target instanceof Element)) return null;
+            const known = target.closest(COVER_SELECTOR);
+            if (known) return known;
+            const card = target.closest('.bili-dyn-card-video, .bili-dyn-card-pgc, .bili-dyn-card-ugc, .bili-dyn-card-archive, .bili-video-card');
+            const cardCover = card?.querySelector(COVER_SELECTOR);
+            if (cardCover) return cardCover;
+            const wl = target.closest(WATCH_LATER_SELECTOR);
+            if (wl?.parentElement) return wl.parentElement;
+            const link = target.closest('a[href]');
+            if (link && VIDEO_HREF_PATTERN.test(link.getAttribute('href') || '')) {
+                const mediaBox = target.closest('[class*="cover"], [class*="image"], [class*="pic"]')
+                    || link.querySelector('[class*="cover"], [class*="image"], [class*="pic"]');
+                if (mediaBox && link.contains(mediaBox)) return mediaBox;
+            }
+            return null;
+        }
+
+        function createSvgIcon(className, paths) {
+            const svg = document.createElementNS(SVG_NS, 'svg');
+            svg.setAttribute('viewBox', '0 0 16 16');
+            svg.setAttribute('aria-hidden', 'true');
+            svg.setAttribute('class', className);
+            for (const d of paths) {
+                const path = document.createElementNS(SVG_NS, 'path');
+                path.setAttribute('d', d);
+                path.setAttribute('fill', 'none');
+                path.setAttribute('stroke', 'currentColor');
+                path.setAttribute('stroke-width', '1.7');
+                path.setAttribute('stroke-linecap', 'round');
+                path.setAttribute('stroke-linejoin', 'round');
+                svg.appendChild(path);
+            }
+            return svg;
+        }
+
+        function openInBackground(url) {
+            if (!url) return;
+            if (typeof GM_openInTab === 'function') {
+                GM_openInTab(url, { active: false, insert: true, setParent: true });
+                return;
+            }
+            const opened = window.open(url, '_blank', 'noopener,noreferrer');
+            try { window.focus(); } catch {}
+            return opened;
+        }
+
+        function alignButton(cover, btn) {
+            if (getComputedStyle(cover).position === 'static') cover.classList.add('bpv-dyn-open-relative');
+            cover.classList.add('bpv-dyn-open-host');
+            const wl = [...cover.querySelectorAll(WATCH_LATER_SELECTOR)].find(node => node !== btn && !btn.contains(node))
+                || cover.parentElement?.querySelector?.(WATCH_LATER_SELECTOR);
+            let top = 6;
+            let right = 6;
+            let size = 28;
+            if (wl) {
+                const coverRect = cover.getBoundingClientRect();
+                const wlRect = wl.getBoundingClientRect();
+                const wlStyle = getComputedStyle(wl);
+                if (coverRect.width > 0 && wlRect.width > 0 && wlRect.height > 0 && wlStyle.display !== 'none') {
+                    const relTop = wlRect.top - coverRect.top;
+                    const relRight = coverRect.right - wlRect.right;
+                    if (relTop <= 28 && relRight <= 28) {
+                        top = Math.max(2, Math.round(relTop));
+                        size = Math.min(32, Math.max(22, Math.round(wlRect.height)));
+                        const baseRight = parseFloat(wlStyle.right);
+                        const effectiveWidth = wlRect.width <= 36 ? wlRect.width : size;
+                        const wlRightEdge = Number.isFinite(baseRight) && wlRect.width > 36
+                            ? baseRight + effectiveWidth
+                            : Math.max(0, relRight) + effectiveWidth;
+                        right = Math.max(34, Math.round(wlRightEdge + 6));
+                    }
+                } else {
+                    const cssTop = parseFloat(wlStyle.top);
+                    const cssRight = parseFloat(wlStyle.right);
+                    const cssHeight = parseFloat(wlStyle.height);
+                    if ((!Number.isFinite(cssTop) || cssTop <= 28) && (!Number.isFinite(cssRight) || cssRight <= 28)) {
+                        if (Number.isFinite(cssTop) && cssTop >= 0) top = Math.round(cssTop);
+                        if (Number.isFinite(cssHeight) && cssHeight >= 20) size = Math.min(32, Math.round(cssHeight));
+                        right = Math.round((Number.isFinite(cssRight) && cssRight >= 0 ? cssRight : 6) + size + 6);
+                    }
+                }
+            }
+            btn.style.setProperty('--bpv-dyn-top', `${top}px`);
+            btn.style.setProperty('--bpv-dyn-right', `${right}px`);
+            btn.style.setProperty('--bpv-dyn-size', `${size}px`);
+        }
+
+        function ensureButton(cover) {
+            const url = resolveVideoUrl(cover);
+            if (!url) return;
+            let btn = cover.querySelector(':scope > .bpv-dyn-open-btn');
+            if (!btn) {
+                btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'bpv-dyn-open-btn';
+                btn.title = '后台新标签页打开';
+                btn.setAttribute('aria-label', '后台新标签页打开');
+                btn.dataset.tip = '后台打开';
+                btn.append(
+                    createSvgIcon('bpv-dyn-icon-open', ['M9.5 2.5h4v4', 'M13.5 2.5L7.2 8.8', 'M12.5 8.8v3.7a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.7']),
+                    createSvgIcon('bpv-dyn-icon-ok', ['M3 8.5l3.2 3.2L13 4.5']),
+                );
+                const stopBubble = event => { event.stopPropagation(); };
+                ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick'].forEach(type => {
+                    btn.addEventListener(type, stopBubble, true);
+                });
+                const handleOpen = event => {
+                    if (event.type === 'auxclick' && event.button !== 1) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    event.stopImmediatePropagation();
+                    const targetUrl = resolveVideoUrl(cover) || btn.dataset.url || '';
+                    if (!targetUrl) return;
+                    openInBackground(targetUrl);
+                    btn.dataset.opened = 'true';
+                    btn.dataset.tip = '已后台打开';
+                    clearTimeout(feedbackTimers.get(btn));
+                    feedbackTimers.set(btn, window.setTimeout(() => {
+                        delete btn.dataset.opened;
+                        btn.dataset.tip = '后台打开';
+                    }, 1400));
+                };
+                btn.addEventListener('click', handleOpen, true);
+                btn.addEventListener('auxclick', handleOpen, true);
+                cover.appendChild(btn);
+            }
+            btn.dataset.url = url;
+            alignButton(cover, btn);
+            requestAnimationFrame(() => {
+                if (btn.isConnected && active()) alignButton(cover, btn);
+            });
+        }
+
+        function onHover(event) {
+            if (!active() || isHydrationPending()) return;
+            const cover = findHoveredCover(event.target);
+            if (cover) ensureButton(cover);
+        }
+
+        function cleanup() {
+            document.querySelectorAll('.bpv-dyn-open-btn').forEach(node => node.remove());
+            document.querySelectorAll('.bpv-dyn-open-host, .bpv-dyn-open-relative').forEach(node => {
+                node.classList.remove('bpv-dyn-open-host', 'bpv-dyn-open-relative');
+            });
+        }
+
+        function sync() {
+            if (!active()) {
+                if (listening) {
+                    document.removeEventListener('pointerover', onHover, true);
+                    document.removeEventListener('mouseover', onHover, true);
+                    listening = false;
+                }
+                cleanup();
+                return;
+            }
+            if (!listening) {
+                document.addEventListener('pointerover', onHover, true);
+                document.addEventListener('mouseover', onHover, true);
+                listening = true;
+            }
+        }
+
+        return { sync };
+    }
+
     function renderStylesheet() {
         if (!dynamicVars.size) return css;
         return `${css}\n:root { ${[...dynamicVars].map(([name, value]) => `${name}: ${value};`).join(' ')} }\n`;
@@ -1001,8 +1302,12 @@
         return /^\/list\/watchlater\/?$/.test(pathname);
     }
 
+    function isDynamicFeedPage() {
+        return location.hostname === 't.bilibili.com' || location.pathname.startsWith('/dyn-fixture');
+    }
+
     function isSupportedPage() {
-        return location.pathname.startsWith('/video/') || isWatchLaterPage();
+        return location.hostname !== 't.bilibili.com' && (location.pathname.startsWith('/video/') || isWatchLaterPage());
     }
 
     function routeKey() {
@@ -1087,6 +1392,7 @@
         refreshFrame = 0;
         if (isHydrationPending()) return;
         if (!ensureStyleElement()) return;
+        dynamicBgOpen.sync();
         observeLayout();
         bindRoot(isSupportedPage() ? document.getElementById('playerWrap') : null);
         if (!root) {
@@ -1168,6 +1474,7 @@
         // 当前方向关闭时立即清理尺寸与布局；修改另一方向不打断正在观看的视频。
         if (currentDisabled) restore();
         danmakuJump.sync();
+        dynamicBgOpen.sync();
         registerMenus();
         schedule();
     }
@@ -1184,6 +1491,7 @@
         menuIds.push(GM_registerMenuCommand(`横屏放大：${settings.landscapeEnabled ? '开' : '关'}`, () => updateSetting('landscapeEnabled', !settings.landscapeEnabled)));
         menuIds.push(GM_registerMenuCommand(`弹幕跳转提示：${settings.danmakuJumpEnabled ? '开' : '关'}`, () => updateSetting('danmakuJumpEnabled', !settings.danmakuJumpEnabled)));
         menuIds.push(GM_registerMenuCommand('查看弹幕跳转线索', () => danmakuJump.inspect()));
+        menuIds.push(GM_registerMenuCommand(`动态悬浮后台打开：${settings.dynBgTabEnabled ? '开' : '关'}`, () => updateSetting('dynBgTabEnabled', !settings.dynBgTabEnabled)));
         menuIds.push(GM_registerMenuCommand(`首次自动对齐：${settings.autoFocus ? '开' : '关'}`, () => updateSetting('autoFocus', !settings.autoFocus)));
         menuIds.push(GM_registerMenuCommand(`画面高度：${settings.heightPercent}%（点击切换）`, () => {
             const presets = [100, 90, 80, 70, 60, 50];
