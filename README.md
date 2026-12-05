@@ -1,6 +1,6 @@
 # B站播放器显示优化
 
-作者：[Anon Tokyo / Sakura2222](https://github.com/Sakura2222) · [MIT](LICENSE) · 当前版本：**0.3.0**
+作者：[Anon Tokyo / Sakura2222](https://github.com/Sakura2222) · [MIT](LICENSE) · 当前版本：**0.3.1**
 
 **[GitHub 原文安装](https://raw.githubusercontent.com/Sakura2222/bilibili-player-optimizer/main/bilibili-portrait-player.user.js)** · **[完整使用说明](docs/GREASYFORK_DESCRIPTION.md)** · **[Greasy Fork 发布指南](docs/PUBLISH_GREASYFORK.md)** · **[问题反馈](https://github.com/Sakura2222/bilibili-player-optimizer/issues)**
 
@@ -72,7 +72,7 @@
 
 ## 更新已有脚本
 
-版本 `0.3.0` 新增弹幕时间线索识别、手动跳转与返回原位置，并提供独立提示开关。已有的总开关、横竖屏开关、高度和自动对齐设置会继续保留。打开油猴里已有的本脚本，用新文件的全部内容（包括开头的脚本信息）替换，按 `Ctrl+S` 保存后刷新视频页。旧版名称可能是“B站竖屏播放器优化”，更新后的名称为“B站播放器显示优化”，无需另建重复脚本。更多变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本 `0.3.1` 修复部分视频页首屏 SSR 水合期间推荐区封面图与评论区不加载的问题，并包含 `0.3.0` 新增的弹幕时间线索识别、手动跳转与返回原位置功能。已有的总开关、横竖屏开关、高度和自动对齐设置会继续保留。打开油猴里已有的本脚本，用新文件的全部内容（包括开头的脚本信息）替换，按 `Ctrl+S` 保存后刷新视频页。旧版名称可能是“B站竖屏播放器优化”，更新后的名称为“B站播放器显示优化”，无需另建重复脚本。更多变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 范围
 

@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         B站播放器显示优化
 // @namespace    bili-portrait-player.local
-// @version      0.3.0
+// @version      0.3.1
 // @description  优化横竖屏播放器布局，支持稍后再看与独立放大开关，并根据弹幕时间线索提供手动跳转提示。
 // @author       Anon Tokyo (Sakura2222)
 // @homepageURL  https://github.com/Sakura2222/bilibili-player-optimizer
 // @supportURL   https://github.com/Sakura2222/bilibili-player-optimizer/issues
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/watchlater*
-// @run-at       document-start
+// @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
@@ -21,14 +21,16 @@
     'use strict';
 
     const STYLE_ID = 'bili-portrait-player-style';
-    if (document.getElementById(STYLE_ID)) return;
+    if (window.__bpvInitialized || document.getElementById(STYLE_ID)) return;
+    window.__bpvInitialized = true;
     const ACTIVE_ATTR = 'data-bpv-active';
     const HEIGHT_VAR = '--bpv-player-height';
     const WIDTH_VAR = '--bpv-player-width';
     const FORMAT_ATTR = 'data-bpv-format';
     const LANDSCAPE_BOTTOM_GAP = 10;
     const PAGE_LAYOUT_ATTR = 'data-bpv-layout';
-    const UP_SPACER_ATTR = 'data-bpv-up-spacer';
+    const UP_ALIGNED_ATTR = 'data-bpv-up-aligned';
+    const UP_OFFSET_VAR = '--bpv-up-offset';
     const PAGE_VARS = ['--bpv-middle-width', '--bpv-info-width', '--bpv-page-top', '--bpv-landscape-width'];
     const MEDIA_SELECTOR = '.bpx-player-video-wrap video, .bpx-player-video-wrap bwp-video';
     const MEDIA_EVENTS = ['loadedmetadata', 'loadeddata', 'resize', 'playing', 'loadstart', 'emptied'];
@@ -62,11 +64,11 @@
     let container = null;
     let media = null;
     let mediaReady = false;
-    let hadInlineStyle = false;
     let playerObserver = null;
     let sizeObserver = null;
     let refreshFrame = 0;
     let resizeFrame = 0;
+    let ownResizeEvent = null;
     let focusedRoute = '';
     let userScrolledRoute = '';
     let alignment = null;
@@ -74,9 +76,15 @@
     let layoutObserver = null;
     let layoutSizeObserver = null;
     let layoutRoot = null;
-    let layoutHadStyle = false;
-    let upPanel = null;
-    let upSpacer = null;
+    let upAlignedPage = null;
+    let upOffsetValue = 0;
+    let hydrationObserver = null;
+    let hydrationObservedApp = null;
+    let hydrationTimer = 0;
+    let containerInsertTimer = 0;
+    const hydrationDeadline = performance.now() + 5000;
+    const containerInsertDeadline = performance.now() + 2500;
+    const dynamicVars = new Map();
     const menuIds = [];
     const danmakuJump = createDanmakuJumpController();
 
@@ -138,14 +146,8 @@
             max-width: none !important;
             flex: 0 0 auto !important;
         }
-        [${UP_SPACER_ATTR}] {
-            display: block !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            border: 0 !important;
-            min-height: 0 !important;
-            flex-shrink: 0 !important;
-            pointer-events: none !important;
+        #mirror-vdcon[${UP_ALIGNED_ATTR}="true"] :is(.right-container, .playlist-container--right) .up-panel-container {
+            margin-top: var(${UP_OFFSET_VAR}, 0px) !important;
         }
         #mirror-vdcon[${PAGE_LAYOUT_ATTR}] {
             display: grid !important;
@@ -186,7 +188,7 @@
             bottom: auto !important;
         }
         #mirror-vdcon[${PAGE_LAYOUT_ATTR}="landscape"] {
-            grid-template-columns: minmax(0, var(--bpv-landscape-width)) 320px !important;
+            grid-template-columns: minmax(0, var(--bpv-landscape-width, 1fr)) 320px !important;
             justify-content: center !important;
         }
         #mirror-vdcon[${PAGE_LAYOUT_ATTR}="landscape"] > :is(.left-container, .playlist-container--left) > .video-info-container {
@@ -221,7 +223,7 @@
             line-height: 18px !important;
         }
         #mirror-vdcon[${PAGE_LAYOUT_ATTR}="portrait"] {
-            grid-template-columns: minmax(0, 1fr) var(--bpv-middle-width) minmax(0, 1fr) !important;
+            grid-template-columns: minmax(0, 1fr) var(--bpv-middle-width, 720px) minmax(0, 1fr) !important;
         }
         #mirror-vdcon[${PAGE_LAYOUT_ATTR}="portrait"] > :is(.left-container, .playlist-container--left) {
             grid-column: 2 !important;
@@ -581,13 +583,13 @@
         function place() {
             if (!panel || !root) return;
             const rect = root.getBoundingClientRect();
-            if (!isNormalMode() || rect.bottom < headerHeight() + 80 || rect.top > innerHeight - 60) {
+            if (!isNormalMode() || isHydrationPending() || rect.bottom < headerHeight() + 80 || rect.top > innerHeight - 60) {
                 panel.hidden = true;
                 return;
             }
-            panel.hidden = false;
             const gap = rect.left - 24;
             if (gap >= 172) {
+                panel.hidden = false;
                 if (panel.parentElement !== document.body) document.body.appendChild(panel);
                 const info = root.closest('.left-container, .playlist-container--left')?.querySelector('.video-info-container');
                 let top = Math.max(headerHeight() + 12, rect.top + 12);
@@ -596,6 +598,12 @@
                 Object.assign(panel.style, { position: 'fixed', left: `${rect.left - width - 12}px`, top: `${top}px`, width: `${width}px`, maxHeight: `${Math.max(100, innerHeight - top - 16)}px` });
                 panel.dataset.placement = 'left';
             } else {
+                // 等待首屏 SSR 水合稳定后再插入页面容器，避免打断推荐流图片和评论区挂载。
+                if (!inspectRequested && !canInsertIntoPageContainer()) {
+                    panel.hidden = true;
+                    return;
+                }
+                panel.hidden = false;
                 // 左边无空白时使用右栏作者下方，避免覆盖画面或播放控制。
                 const page = root.closest('#mirror-vdcon');
                 const author = page?.querySelector('.right-container .up-panel-container, .playlist-container--right .up-panel-container');
@@ -655,32 +663,116 @@
         };
     }
 
+    function renderStylesheet() {
+        if (!dynamicVars.size) return css;
+        return `${css}\n:root { ${[...dynamicVars].map(([name, value]) => `${name}: ${value};`).join(' ')} }\n`;
+    }
+
+    function ensureStyleElement() {
+        let style = document.getElementById(STYLE_ID);
+        if (!style) {
+            if (!document.head) return null;
+            style = document.createElement('style');
+            style.id = STYLE_ID;
+            style.textContent = renderStylesheet();
+            document.head.appendChild(style);
+        } else if (document.head && style.parentElement !== document.head) {
+            document.head.appendChild(style);
+        }
+        return style;
+    }
+
+    function flushDynamicVars() {
+        const style = ensureStyleElement();
+        if (style) style.textContent = renderStylesheet();
+    }
+
+    function setDynamicVar(name, value, flush = true) {
+        const normalized = value || '';
+        if ((dynamicVars.get(name) || '') === normalized) return false;
+        if (normalized) dynamicVars.set(name, normalized);
+        else dynamicVars.delete(name);
+        if (flush) flushDynamicVars();
+        return true;
+    }
+
+    function isHydrationPending() {
+        if (document.readyState === 'loading') return true;
+        const app = document.getElementById('app');
+        if (!app?.hasAttribute('data-server-rendered')) {
+            hydrationObserver?.disconnect();
+            hydrationObservedApp = null;
+            if (hydrationTimer) {
+                clearTimeout(hydrationTimer);
+                hydrationTimer = 0;
+            }
+            return false;
+        }
+        const remaining = hydrationDeadline - performance.now();
+        if (remaining <= 0) return false;
+        if (hydrationObservedApp !== app) {
+            hydrationObserver?.disconnect();
+            hydrationObserver ||= new MutationObserver(schedule);
+            hydrationObserver.observe(app, { attributes: true, attributeFilter: ['data-server-rendered'] });
+            hydrationObservedApp = app;
+        }
+        if (!hydrationTimer) {
+            hydrationTimer = window.setTimeout(() => {
+                hydrationTimer = 0;
+                schedule();
+            }, Math.ceil(remaining) + 16);
+        }
+        return true;
+    }
+
+    function canInsertIntoPageContainer() {
+        if (isHydrationPending()) return false;
+        if (!document.getElementById('app') || document.readyState === 'complete') return true;
+        const remaining = containerInsertDeadline - performance.now();
+        if (remaining <= 0) return true;
+        if (!containerInsertTimer) {
+            containerInsertTimer = window.setTimeout(() => {
+                containerInsertTimer = 0;
+                schedule();
+            }, Math.ceil(remaining) + 16);
+        }
+        return false;
+    }
+
     function schedule() {
         if (!refreshFrame) refreshFrame = requestAnimationFrame(refresh);
     }
 
-    // 通知播放器重新测量弹幕、字幕和控制栏。只有尺寸实际改变时才发一次。
+    // 通知播放器重新测量弹幕、字幕和控制栏。只有尺寸实际改变时才发一次，且忽略自身派发的事件避免回环。
     function notifyPlayerResize() {
         if (resizeFrame) return;
         resizeFrame = requestAnimationFrame(() => {
             resizeFrame = 0;
-            window.dispatchEvent(new Event('resize'));
+            const event = new Event('resize');
+            ownResizeEvent = event;
+            try {
+                window.dispatchEvent(event);
+            } finally {
+                ownResizeEvent = null;
+            }
         });
     }
 
-    function restore() {
-        restorePageLayout();
+    function restore(silent = false) {
+        const layoutChanged = restorePageLayout(true);
         restoreUpPanel();
-        if (!root) return;
-        const changed = root.hasAttribute(ACTIVE_ATTR) || root.style.getPropertyValue(HEIGHT_VAR) !== ''
-            || root.hasAttribute(FORMAT_ATTR) || root.style.getPropertyValue(WIDTH_VAR) !== '';
+        let varsChanged = false;
+        if (setDynamicVar(HEIGHT_VAR, '', false)) varsChanged = true;
+        if (setDynamicVar(WIDTH_VAR, '', false)) varsChanged = true;
+        if (varsChanged) flushDynamicVars();
+        if (!root) {
+            if ((layoutChanged || varsChanged) && !silent) notifyPlayerResize();
+            return;
+        }
+        const attrChanged = root.hasAttribute(ACTIVE_ATTR) || root.hasAttribute(FORMAT_ATTR);
         root.removeAttribute(ACTIVE_ATTR);
         root.removeAttribute(FORMAT_ATTR);
-        root.style.removeProperty(HEIGHT_VAR);
-        root.style.removeProperty(WIDTH_VAR);
-        // 只清理本脚本的属性，不覆盖 B 站随后写入的其他内联样式。
-        if (!hadInlineStyle && root.getAttribute('style') === '') root.removeAttribute('style');
-        if (changed) notifyPlayerResize();
+        if ((layoutChanged || varsChanged || attrChanged) && !silent) notifyPlayerResize();
     }
 
     function onMediaEvent(event) {
@@ -712,7 +804,6 @@
         sizeObserver?.disconnect();
         root = nextRoot;
         container = null;
-        hadInlineStyle = !!root?.hasAttribute('style');
         if (!root) return;
 
         playerObserver = new MutationObserver(records => {
@@ -758,13 +849,25 @@
         return (isPortrait() && settings.portraitEnabled) || (isLandscape() && settings.landscapeEnabled);
     }
 
-    function restorePageLayout() {
-        if (!layoutRoot) return;
-        layoutRoot.removeAttribute(PAGE_LAYOUT_ATTR);
-        PAGE_VARS.forEach(name => layoutRoot.style.removeProperty(name));
-        if (!layoutHadStyle && layoutRoot.getAttribute('style') === '') layoutRoot.removeAttribute('style');
-        layoutRoot = null;
-        notifyPlayerResize();
+    function restorePageLayout(silent = false) {
+        let changed = false;
+        if (layoutRoot) {
+            if (layoutRoot.hasAttribute(PAGE_LAYOUT_ATTR)) {
+                layoutRoot.removeAttribute(PAGE_LAYOUT_ATTR);
+                changed = true;
+            }
+            layoutRoot = null;
+        }
+        let varsChanged = false;
+        for (const name of PAGE_VARS) {
+            if (setDynamicVar(name, '', false)) varsChanged = true;
+        }
+        if (varsChanged) {
+            flushDynamicVars();
+            changed = true;
+        }
+        if (changed && !silent) notifyPlayerResize();
+        return changed;
     }
 
     function syncPageLayout(inset) {
@@ -776,47 +879,56 @@
         const threshold = mode === 'portrait' ? 1440 : 1100;
         if (width < threshold || !left || left.parentElement !== page || !right
             || !left.querySelector(':scope > .video-info-container')) {
-            restorePageLayout();
-            return;
+            return restorePageLayout(true);
         }
-        if (layoutRoot !== page) {
-            restorePageLayout();
-            layoutRoot = page;
-            layoutHadStyle = page.hasAttribute('style');
-        }
+        if (layoutRoot && layoutRoot !== page) layoutRoot.removeAttribute(PAGE_LAYOUT_ATTR);
+        layoutRoot = page;
         let changed = page.getAttribute(PAGE_LAYOUT_ATTR) !== mode;
-        if (mode === 'landscape' && (changed || !page.style.getPropertyValue('--bpv-landscape-width'))) {
-            page.style.setProperty('--bpv-landscape-width', `${Math.max(0, width - 32 - 24 - 320)}px`);
+        let varsChanged = false;
+        const maxWidth = Math.max(0, width - 32 - 24 - 320);
+        if (mode === 'landscape' && (changed || !dynamicVars.get('--bpv-landscape-width'))) {
+            if (setDynamicVar('--bpv-landscape-width', `${maxWidth}px`, false)) varsChanged = true;
         }
-        if (changed) page.setAttribute(PAGE_LAYOUT_ATTR, mode);
         const middle = Math.min(960, Math.max(640, Math.floor(width * 0.48)));
         const infoWidth = Math.min(360, Math.max(0, (width - 32 - 48 - middle) / 2));
         const documentTop = page.getBoundingClientRect().top + window.scrollY;
-        const values = [`${middle}px`, `${infoWidth}px`, `${Math.max(8, inset + 8 - documentTop)}px`];
+        const values = [`${middle}px`, `${infoWidth}px`, `${Math.max(8, Math.round(inset + 8 - documentTop))}px`];
         PAGE_VARS.slice(0, 3).forEach((name, index) => {
-            if (page.style.getPropertyValue(name) !== values[index]) {
-                page.style.setProperty(name, values[index]);
-                changed = true;
-            }
+            if (setDynamicVar(name, values[index], false)) varsChanged = true;
         });
+        if (varsChanged) {
+            flushDynamicVars();
+            changed = true;
+        }
+        if (page.getAttribute(PAGE_LAYOUT_ATTR) !== mode) {
+            page.setAttribute(PAGE_LAYOUT_ATTR, mode);
+            changed = true;
+        }
         if (mode === 'landscape') {
             const aspect = Number(media.videoWidth) / Number(media.videoHeight);
-            const maxWidth = Math.max(0, width - 32 - 24 - 320);
             const viewportHeight = window.visualViewport?.height || window.innerHeight;
             const wantedWidth = Math.min(maxWidth, landscapeHeightBudget(viewportHeight, inset) * aspect);
-            const value = `${Math.max(0, wantedWidth).toFixed(3)}px`;
-            if (page.style.getPropertyValue('--bpv-landscape-width') !== value) {
-                page.style.setProperty('--bpv-landscape-width', value);
+            let value = `${Math.max(0, wantedWidth).toFixed(3)}px`;
+            if (setDynamicVar('--bpv-landscape-width', value, true)) {
                 changed = true;
+                // 列宽收窄使长标题换行增高时，同帧收敛到较窄宽度，避免跨帧反复缩放。
+                const recheckedWidth = Math.min(wantedWidth, landscapeHeightBudget(viewportHeight, inset) * aspect);
+                if (wantedWidth - recheckedWidth > 0.5) {
+                    value = `${Math.max(0, recheckedWidth).toFixed(3)}px`;
+                    setDynamicVar('--bpv-landscape-width', value, true);
+                }
             }
         }
-        if (changed) notifyPlayerResize();
+        return changed;
     }
 
     function restoreUpPanel() {
-        upSpacer?.remove();
-        upSpacer = null;
-        upPanel = null;
+        if (upAlignedPage) {
+            upAlignedPage.removeAttribute(UP_ALIGNED_ATTR);
+            upAlignedPage = null;
+        }
+        upOffsetValue = 0;
+        setDynamicVar(UP_OFFSET_VAR, '');
     }
 
     function syncUpPanel() {
@@ -824,28 +936,24 @@
         const right = page?.querySelector(':scope > .right-container, :scope > .playlist-container--right');
         const panel = right?.querySelector('.up-panel-container');
         const left = root.closest('.left-container, .playlist-container--left');
-        if (!panel || !left) {
+        if (!page || !panel || !left) {
             restoreUpPanel();
             return;
         }
-        if (panel !== upPanel || (upSpacer && upSpacer.nextElementSibling !== panel)) restoreUpPanel();
-        upPanel = panel;
-        const currentHeight = upSpacer?.getBoundingClientRect().height || 0;
+        // 用 CSS margin-top 对齐右栏作者卡片，不向 Vue 容器内插入额外节点，避免破坏水合与列表更新。
+        const appliedOffset = upAlignedPage === page && page.getAttribute(UP_ALIGNED_ATTR) === 'true' ? upOffsetValue : 0;
         const playerInset = root.getBoundingClientRect().top - left.getBoundingClientRect().top;
-        const panelInset = panel.getBoundingClientRect().top - right.getBoundingClientRect().top - currentHeight;
+        const panelInset = panel.getBoundingClientRect().top - right.getBoundingClientRect().top - appliedOffset;
         const offset = Math.max(0, Math.round(playerInset - panelInset));
         if (!offset) {
-            upSpacer?.remove();
-            upSpacer = null;
+            restoreUpPanel();
             return;
         }
-        if (!upSpacer) {
-            upSpacer = document.createElement('div');
-            upSpacer.setAttribute(UP_SPACER_ATTR, '');
-            upSpacer.setAttribute('aria-hidden', 'true');
-            panel.before(upSpacer);
-        }
-        if (upSpacer.style.height !== `${offset}px`) upSpacer.style.setProperty('height', `${offset}px`, 'important');
+        if (upAlignedPage && upAlignedPage !== page) upAlignedPage.removeAttribute(UP_ALIGNED_ATTR);
+        upAlignedPage = page;
+        upOffsetValue = offset;
+        setDynamicVar(UP_OFFSET_VAR, `${offset}px`);
+        if (page.getAttribute(UP_ALIGNED_ATTR) !== 'true') page.setAttribute(UP_ALIGNED_ATTR, 'true');
     }
 
     function isNormalMode() {
@@ -864,11 +972,12 @@
             if (style.display === 'none' || style.visibility === 'hidden' || !header.getClientRects().length) continue;
             visiblePlaceholder = true;
             const rect = header.getBoundingClientRect();
+            const pinned = style.position === 'fixed' || style.position === 'sticky' || window.scrollY <= 2;
             // 加载早期外层高度可能是 0，而实际导航条是 absolute/fixed 子元素。
-            height = Math.max(height, rect.height, rect.top >= 0 && rect.top < 120 ? rect.bottom : 0);
+            height = Math.max(height, rect.height, pinned && rect.top >= 0 && rect.top < 120 ? rect.bottom : 0);
         }
         // 顶部栏尚未挂载时先预留常见的 64px，加载完成后按真实尺寸重算。
-        return height || (!headers.length || visiblePlaceholder ? 64 : 0);
+        return Math.round(height) || (!headers.length || visiblePlaceholder ? 64 : 0);
     }
 
     function observeLayout() {
@@ -976,6 +1085,8 @@
 
     function refresh() {
         refreshFrame = 0;
+        if (isHydrationPending()) return;
+        if (!ensureStyleElement()) return;
         observeLayout();
         bindRoot(isSupportedPage() ? document.getElementById('playerWrap') : null);
         if (!root) {
@@ -993,9 +1104,10 @@
             return;
         }
 
+        const wasActive = root.getAttribute(ACTIVE_ATTR) === 'true' || !!layoutRoot;
         const viewportHeight = window.visualViewport?.height || window.innerHeight;
         const inset = headerHeight();
-        syncPageLayout(inset);
+        const layoutChanged = syncPageLayout(inset);
         const landscape = isLandscape();
         const parent = root.parentElement;
         const parentStyle = getComputedStyle(parent);
@@ -1013,23 +1125,23 @@
             : Math.floor(Math.min(requestedHeight, width / aspect));
         const height = videoHeight + footer;
         if (width <= 0 || videoHeight < 160) {
-            restore();
+            restore(!wasActive);
             return;
         }
 
-        const value = `${height}px`;
+        const value = `${Number(height.toFixed(3))}px`;
         const widthValue = landscape ? `${(videoHeight * aspect).toFixed(3)}px` : '';
         const format = landscape ? 'landscape' : 'portrait';
-        const changed = root.getAttribute(ACTIVE_ATTR) !== 'true' || root.style.getPropertyValue(HEIGHT_VAR) !== value
-            || root.style.getPropertyValue(WIDTH_VAR) !== widthValue || root.getAttribute(FORMAT_ATTR) !== format;
-        if (changed) {
-            if (widthValue) root.style.setProperty(WIDTH_VAR, widthValue);
-            else root.style.removeProperty(WIDTH_VAR);
+        let varsChanged = false;
+        if (setDynamicVar(WIDTH_VAR, widthValue, false)) varsChanged = true;
+        if (setDynamicVar(HEIGHT_VAR, value, false)) varsChanged = true;
+        if (varsChanged) flushDynamicVars();
+        const attrChanged = root.getAttribute(ACTIVE_ATTR) !== 'true' || root.getAttribute(FORMAT_ATTR) !== format;
+        if (attrChanged) {
             root.setAttribute(FORMAT_ATTR, format);
-            root.style.setProperty(HEIGHT_VAR, value);
             root.setAttribute(ACTIVE_ATTR, 'true');
-            notifyPlayerResize();
         }
+        if (layoutChanged || varsChanged || attrChanged) notifyPlayerResize();
         syncUpPanel();
 
         const key = routeKey();
@@ -1083,19 +1195,21 @@
 
     function start() {
         if (document.getElementById(STYLE_ID)) return;
-        const style = document.createElement('style');
-        style.id = STYLE_ID;
-        style.textContent = css;
-        (document.head || document.documentElement).appendChild(style);
+        ensureStyleElement();
 
         // 处理播放器延迟插入以及页面内导航时整个播放器被替换。
         const discoveryObserver = new MutationObserver(records => {
+            if (!document.getElementById(STYLE_ID)) ensureStyleElement();
             if (!root?.isConnected || records.some(record =>
                 [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1
                     && (node.matches(LAYOUT_SELECTOR) || node.querySelector(LAYOUT_SELECTOR))))) schedule();
         });
         discoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
-        window.addEventListener('resize', schedule, { passive: true });
+        document.addEventListener('DOMContentLoaded', schedule, { once: true });
+        window.addEventListener('load', schedule, { once: true });
+        window.addEventListener('resize', event => {
+            if (event !== ownResizeEvent) schedule();
+        }, { passive: true });
         window.visualViewport?.addEventListener('resize', schedule, { passive: true });
         window.addEventListener('popstate', schedule);
         document.addEventListener('visibilitychange', schedule);

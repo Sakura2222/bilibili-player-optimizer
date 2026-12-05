@@ -799,7 +799,7 @@ async function runSuite() {
     });
 
     window.scrollTo(0, 0);
-    const report = { date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()), version: '0.3.0', entry: entryKind, results, dimensions: measure(), failures: results.filter(r => !r.passed).length };
+    const report = { date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date()), version: '0.3.1', entry: entryKind, results, dimensions: measure(), failures: results.filter(r => !r.passed).length };
     window.fixtureReport = report;
     document.body.dataset.tests = report.failures ? 'failed' : 'passed';
     status.textContent = `${results.length - report.failures}/${results.length} 项通过`;
