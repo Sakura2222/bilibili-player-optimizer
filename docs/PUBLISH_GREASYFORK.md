@@ -5,7 +5,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 脚本名称 | B站播放器显示优化 |
-| 当前版本 | 0.4.0 |
+| 当前版本 | 0.5.0 |
 | 作者署名 | Anon Tokyo (Sakura2222) |
 | 作者 GitHub | https://github.com/Sakura2222 |
 | 项目主页 | https://github.com/Sakura2222/bilibili-player-optimizer |
@@ -30,7 +30,7 @@ https://raw.githubusercontent.com/Sakura2222/bilibili-player-optimizer/main/docs
 1. 登录你自己的 [Greasy Fork](https://greasyfork.org/zh-CN) 账号，按网站提示完成发布脚本所需的账号验证。
 2. 打开「发布您编写的脚本」入口；通常可从 [新建脚本页面](https://greasyfork.org/zh-CN/scripts/new) 进入。
 3. 将 `bilibili-portrait-player.user.js` 的**完整代码**粘贴到代码区域，包括最上面的 `// ==UserScript==` 到 `// ==/UserScript==`。不要连同 Markdown 的三反引号一起粘贴，不要上传整个仓库 ZIP。
-4. 确认名称为「B站播放器显示优化」，版本为 `0.4.0`，语言选择简体中文；脚本类型选择普通用户脚本。
+4. 确认名称为「B站播放器显示优化」，版本为 `0.5.0`，语言选择简体中文；脚本类型选择普通用户脚本。
 5. 在「附加信息」或说明区域选择 **Markdown**，将 `docs/GREASYFORK_DESCRIPTION.md` 的全部内容粘贴进去。这份文档已经包含作者、安装方法、开关说明、快捷键、常见问题和项目链接。
 6. 预览并检查表格、链接、中文说明和许可证。首次发布的更新说明可填写：`新增弹幕时间线索识别和手动跳转，支持返回原位置；保留横竖屏放大和稍后再看适配。`
 7. 确认后提交发布。发布成功后，把 Greasy Fork 生成的安装页面链接加入仓库 README，方便用户从脚本平台安装。

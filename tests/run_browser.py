@@ -91,6 +91,11 @@ def check_saved_switches(browser, origin):
         page.get_by_role('button', name='动态悬浮后台打开：关', exact=True).wait_for()
         checks.append({'name': 'Dynamic feed background-open switch survives reload', 'passed': True})
 
+        page.get_by_role('button', name='动态时间线跳转：开', exact=True).click()
+        page.reload(wait_until='load')
+        page.get_by_role('button', name='动态时间线跳转：关', exact=True).wait_for()
+        checks.append({'name': 'Dynamic timeline jump switch survives reload', 'passed': True})
+
         # Existing users have only the old global switch and height setting.
         page.evaluate("() => localStorage.setItem('bpv.fixture.settings', JSON.stringify({'bpv.enabled': false, 'bpv.heightPercent': 80, 'bpv.autoFocus': false}))")
         page.reload(wait_until='load')
@@ -105,7 +110,7 @@ def check_saved_switches(browser, origin):
         checks.append({'name': 'Saved switch verification', 'passed': False, 'error': str(error), 'pageErrors': errors})
     finally:
         context.close()
-    report = {'version': '0.4.0', 'storage': 'GM API stub backed by fixture localStorage', 'checks': checks}
+    report = {'version': '0.5.0', 'storage': 'GM API stub backed by fixture localStorage', 'checks': checks}
     (ROOT / 'tests' / 'switch-persistence-results.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(report, ensure_ascii=True), flush=True)
     return all(item['passed'] for item in checks)
@@ -332,6 +337,306 @@ def check_dynamic_feed_bg_open(browser):
         context.close()
 
 
+def check_dynamic_timeline_jump(browser):
+    """Verify timeline jump auto-scrolls once to build bookmarks, then jumps in 1 WBI-signed request after reload."""
+    import hashlib
+    import time
+    from urllib.parse import parse_qsl, quote, urlsplit
+
+    source = (ROOT / 'bilibili-portrait-player.user.js').read_text(encoding='utf-8')
+    now_sec = int(time.time())
+    # Dataset: 7 pages (2 items each), spanning Day 0 down to Day 6.2
+    all_items = []
+    for idx in range(14):
+        hours_ago = idx * 11  # 0h, 11h, 22h, ..., 143h (~6 days)
+        ts = now_sec - hours_ago * 3600
+        dyn_id = str(1090000000000000000 - idx * 10000000000000)
+        bvid = f'BV1test{idx:04d}'
+        all_items.append({
+            'id_str': dyn_id,
+            'bvid': bvid,
+            'pub_ts': ts,
+            'label': f'{hours_ago}小时前' if hours_ago < 24 else f'{hours_ago // 24}天前',
+        })
+
+    mixin_key = 'ea1db124af3c7062474693fa704f4ff8'
+    known_ids = {item['id_str'] for item in all_items}
+    pagination_calls = []
+
+    html = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+        body { margin: 0; font: 14px/1.5 system-ui; background: #f4f5f7; }
+        .bili-header { height: 64px; position: sticky; top: 0; background: #fff; border-bottom: 1px solid #eee; z-index: 10; }
+        .bili-dyn-home--member { display: flex; justify-content: center; gap: 16px; max-width: 1120px; margin: 0 auto; padding: 16px; align-items: stretch; }
+        .bili-dyn-list { flex: 1 1 680px; max-width: 680px; }
+        .bili-dyn-list__items { width: 100%; }
+        aside.right { width: 268px; flex: 0 0 268px; }
+        aside.right > section.sticky { position: sticky; top: 72px; }
+        .bili-dyn-search-trendings { height: 460px; box-sizing: border-box; background: #fff; border-radius: 6px; padding: 12px; border: 1px solid #e3e5e7; }
+        .bili-dyn-search-trendings__title { font-weight: 600; margin-bottom: 8px; }
+        .bili-dyn-item { height: 640px; background: #fff; border: 1px solid #e3e5e7; border-radius: 8px; margin-bottom: 18px; padding: 16px; box-sizing: border-box; }
+        #menus { position: fixed; left: 12px; bottom: 12px; display: grid; gap: 4px; z-index: 50; }
+    </style><script>
+        localStorage.setItem('wbi_img_urls', 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png-https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png');
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem('bpv.tl.saved') || '{}'); } catch {}
+        window.fixtureSettings = new Map(Object.entries(saved));
+        window.fixtureMenus = new Map();
+        let nextMenu = 0;
+        window.GM_getValue = (k, f) => fixtureSettings.has(k) ? fixtureSettings.get(k) : f;
+        window.GM_setValue = (k, v) => {
+            fixtureSettings.set(k, v);
+            localStorage.setItem('bpv.tl.saved', JSON.stringify(Object.fromEntries(fixtureSettings)));
+        };
+        window.GM_registerMenuCommand = (label, callback) => {
+            const id = ++nextMenu; fixtureMenus.set(id, { label, callback }); window.renderMenus?.(); return id;
+        };
+        window.GM_unregisterMenuCommand = id => { fixtureMenus.delete(id); window.renderMenus?.(); };
+    </script></head><body>
+      <header class="bili-header">动态页时间线测试</header>
+      <div id="app">
+        <div class="bili-dyn-home--member">
+          <main class="bili-dyn-list"><div class="bili-dyn-list__items" id="list"></div></main>
+          <aside class="right">
+            <section class="sticky">
+              <div class="bili-dyn-search-trendings" id="hot-box">
+                <div class="bili-dyn-search-trendings__title">bilibili热搜</div>
+                <div>1. 动态时间线热搜词条</div>
+              </div>
+            </section>
+          </aside>
+        </div>
+      </div>
+      <div id="menus"></div>
+      <script>
+        window.renderMenus = () => {
+            const host = document.getElementById('menus');
+            host.replaceChildren(...[...fixtureMenus.values()].map(({ label, callback }) => {
+                const b = document.createElement('button'); b.textContent = label; b.onclick = callback; return b;
+            }));
+        };
+        let currentOffset = '';
+        let loading = false;
+        let hasMore = true;
+        function appendItems(items) {
+            const list = document.getElementById('list');
+            for (const item of items) {
+                const div = document.createElement('div');
+                div.className = 'bili-dyn-item';
+                div.setAttribute('dyn-id', item.id_str);
+                const author = item.modules.module_author;
+                const archive = item.modules.module_dynamic.major.archive;
+                div.innerHTML = `<div class="bili-dyn-title__text">${author.name}</div><div class="bili-dyn-time">${author.pub_time} · 投稿了视频</div><a class="bili-dyn-card-video" href="//www.bilibili.com/video/${archive.bvid}/"><div class="bili-dyn-card-video__title">${archive.title}</div></a>`;
+                div.querySelector('a').addEventListener('click', e => e.preventDefault());
+                list.appendChild(div);
+            }
+        }
+        function loadPage(initial = false) {
+            if (loading || !hasMore) return;
+            loading = true;
+            const xhr = new XMLHttpRequest();
+            const url = `https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=video&offset=${currentOffset}&wts=1700000000&w_rid=initial`;
+            xhr.open('GET', url);
+            xhr.onload = () => {
+                loading = false;
+                const payload = JSON.parse(xhr.responseText);
+                if (payload.code === 0 && payload.data) {
+                    appendItems(payload.data.items);
+                    currentOffset = payload.data.offset || '';
+                    hasMore = !!payload.data.has_more;
+                }
+            };
+            xhr.send();
+        }
+        window.addEventListener('scroll', () => {
+            if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 80) loadPage(false);
+        });
+        window.addEventListener('DOMContentLoaded', () => loadPage(true));
+      </script>
+    </body></html>"""
+
+    def handle_route(route):
+        req_url = route.request.url
+        if req_url.startswith('https://t.bilibili.com/'):
+            route.fulfill(content_type='text/html; charset=utf-8', body=html)
+            return
+        if '/x/polymer/web-dynamic/v1/feed/all' in req_url:
+            params = dict(parse_qsl(urlsplit(req_url).query, keep_blank_values=True))
+            offset = params.get('offset', '')
+            if offset:
+                # If synthetic unknown offset is preflighted, reject so fallback + real bookmark caching is exercised!
+                if offset not in known_ids:
+                    route.fulfill(content_type='application/json', body=json.dumps({'code': -352, 'message': 'synthetic rejected'}))
+                    return
+                if params.get('w_rid') != 'initial':
+                    filtered = sorted((k, v) for k, v in params.items() if k != 'w_rid')
+                    query = '&'.join(f"{quote(k, safe='')}={quote(v, safe='')}" for k, v in filtered)
+                    expected_rid = hashlib.md5((query + mixin_key).encode('utf-8')).hexdigest()
+                    assert params.get('w_rid') == expected_rid, f"Invalid WBI signature on rewritten offset: {params}"
+                pagination_calls.append(offset)
+                start_idx = next(i for i, item in enumerate(all_items) if item['id_str'] == offset) + 1
+            else:
+                start_idx = 0
+            page_slice = all_items[start_idx:start_idx + 2]
+            payload_items = [{
+                'id_str': entry['id_str'],
+                'modules': {
+                    'module_author': {'name': f"UP主_{entry['bvid'][-2:]}", 'pub_ts': entry['pub_ts'], 'pub_time': entry['label']},
+                    'module_dynamic': {'major': {'archive': {'bvid': entry['bvid'], 'title': f"测试投稿_{entry['bvid']}"}}},
+                },
+            } for entry in page_slice]
+            next_offset = page_slice[-1]['id_str'] if page_slice else ''
+            has_more = (start_idx + 2) < len(all_items)
+            route.fulfill(content_type='application/json', body=json.dumps({
+                'code': 0,
+                'data': {'items': payload_items, 'offset': next_offset, 'has_more': has_more},
+            }))
+            return
+        route.abort()
+
+    context = browser.new_context(viewport={'width': 1440, 'height': 900})
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.route('**/*', handle_route)
+        page.goto('https://t.bilibili.com/?tab=video', wait_until='load')
+        page.locator('.bili-dyn-item').first.wait_for()
+        page.add_script_tag(content=source)
+        page.locator('#bpv-dyn-timeline').wait_for(state='visible')
+
+        # Visit 1: Verify widget docks right below bilibili热搜 div, 1-5 day preset buttons, and auto-scrolls to 5 days ago.
+        assert page.locator('#bpv-dyn-timeline .bpv-tl-resume-pill').count() == 0
+        dock_layout = page.evaluate("""() => {
+            const tl = document.getElementById('bpv-dyn-timeline');
+            const hot = document.getElementById('hot-box');
+            const tr = tl.getBoundingClientRect();
+            const hr = hot.getBoundingClientRect();
+            return {
+                docked: tl.getAttribute('data-bpv-tl-docked'),
+                prevId: tl.previousElementSibling?.id || '',
+                gap: tr.top - hr.bottom,
+                sameLeft: Math.abs(tr.left - hr.left) <= 1,
+                sameWidth: Math.abs(tr.width - hr.width) <= 1,
+            };
+        }""")
+        assert dock_layout['docked'] == 'sidebar' and dock_layout['prevId'] == 'hot-box', dock_layout
+        assert 4 <= dock_layout['gap'] <= 14 and dock_layout['sameLeft'] and dock_layout['sameWidth'], dock_layout
+
+        # Narrow window hiding aside.right falls back to floating, then re-docks below bilibili热搜 when restored.
+        page.evaluate("() => { document.querySelector('aside.right').style.display = 'none'; window.dispatchEvent(new Event('resize')); }")
+        page.wait_for_function("() => document.getElementById('bpv-dyn-timeline')?.getAttribute('data-bpv-tl-docked') === 'floating'")
+        page.evaluate("() => { document.querySelector('aside.right').style.display = ''; window.dispatchEvent(new Event('resize')); }")
+        page.wait_for_function("() => document.getElementById('bpv-dyn-timeline')?.getAttribute('data-bpv-tl-docked') === 'sidebar'")
+
+        page.locator('#bpv-dyn-timeline .bpv-tl-open-pill').click()
+        # Simulate 1080p @ 125% DPI short viewport (750px high) + sticky parent overflow:hidden -> 按日期跳 & status log stay 100% visible!
+        page.set_viewport_size({'width': 1440, 'height': 750})
+        page.evaluate("() => { document.querySelector('section.sticky').style.overflow = 'hidden'; window.dispatchEvent(new Event('resize')); }")
+        page.wait_for_function("() => document.getElementById('bpv-dyn-timeline')?.getAttribute('data-bpv-tl-clamped') === 'true'")
+        panel_fit = page.evaluate("""() => {
+            const panel = document.querySelector('#bpv-dyn-timeline .bpv-tl-panel');
+            const goDate = document.querySelector('#bpv-dyn-timeline .bpv-tl-go-date').getBoundingClientRect();
+            const status = document.querySelector('#bpv-dyn-timeline .bpv-tl-status').getBoundingClientRect();
+            const hot = document.getElementById('hot-box').getBoundingClientRect();
+            const pr = panel.getBoundingClientRect();
+            return {
+                noOverflow: panel.scrollWidth <= panel.clientWidth + 1,
+                sameLeft: Math.abs(pr.left - hot.left) <= 1,
+                sameWidth: Math.abs(pr.width - hot.width) <= 1,
+                goDateVisible: goDate.top >= 72 && goDate.bottom <= window.innerHeight - 12,
+                statusVisible: status.top >= 72 && status.bottom <= window.innerHeight - 12 && status.height >= 14,
+            };
+        }""")
+        assert all(panel_fit.values()), panel_fit
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        page.evaluate("() => { document.querySelector('section.sticky').style.overflow = ''; window.dispatchEvent(new Event('resize')); }")
+        preset_labels = page.locator('#bpv-dyn-timeline .bpv-tl-presets button').all_text_contents()
+        assert preset_labels == ['1天前', '2天前', '3天前', '4天前', '5天前'], preset_labels
+        page.locator('#bpv-dyn-timeline').get_by_role('button', name='5天前', exact=True).click()
+        hit = page.locator('.bili-dyn-item[data-bpv-dyn-hit="true"]')
+        hit.wait_for(timeout=15000)
+        assert hit.get_attribute('dyn-id') == all_items[11]['id_str'], hit.get_attribute('dyn-id')
+        first_visit_pages = len(pagination_calls)
+        assert first_visit_pages >= 4, first_visit_pages
+        page.wait_for_timeout(650)  # Wait for 500ms debounced bookmark save.
+
+        # Visit 2: Reload page -> clicking 5天前 reuses cached cursor + WBI re-sign, jumping in 1 single pagination call!
+        pagination_calls.clear()
+        page.reload(wait_until='load')
+        page.locator('.bili-dyn-item').first.wait_for()
+        page.add_script_tag(content=source)
+        page.locator('#bpv-dyn-timeline .bpv-tl-open-pill').click()
+        page.locator('#bpv-dyn-timeline').get_by_role('button', name='5天前', exact=True).click()
+        hit2 = page.locator('.bili-dyn-item[data-bpv-dyn-hit="true"]')
+        hit2.wait_for(timeout=6000)
+        assert hit2.get_attribute('dyn-id') == all_items[11]['id_str'], hit2.get_attribute('dyn-id')
+        assert len(pagination_calls) == 1, f'Expected 1 cached cursor jump call on reload, got {len(pagination_calls)}: {pagination_calls}'
+        page.wait_for_timeout(450)  # Let smooth scroll settle.
+
+        # Gap-aware jump: clicking 3天前 (72h ago, inside the skipped gap) uses cached bookmark to load idx=7 (77h ago)!
+        pagination_calls.clear()
+        page.locator('#bpv-dyn-timeline').get_by_role('button', name='3天前', exact=True).click()
+        page.wait_for_function("expected => document.querySelector('[data-bpv-dyn-hit=\"true\"]')?.getAttribute('dyn-id') === expected", arg=all_items[7]['id_str'], timeout=6000)
+        assert len(pagination_calls) == 1, f'Expected 1 cached gap jump for 3天前, got {pagination_calls}'
+        page.wait_for_timeout(450)
+
+        # Already-loaded item (3天前 again) jumps in 0 pagination calls!
+        pagination_calls.clear()
+        page.locator('#bpv-dyn-timeline').get_by_role('button', name='3天前', exact=True).click()
+        page.wait_for_timeout(200)
+        assert len(pagination_calls) == 0, f'Expected 0 calls for already-loaded item, got {pagination_calls}'
+
+        # Date + specific time (HH:mm) jump: target idx=4 (44h ago) with exact local date & minute!
+        import datetime
+        dt_target = datetime.datetime.fromtimestamp(all_items[4]['pub_ts'] + 120)
+        page.locator('#bpv-dyn-timeline input[type="date"]').fill(dt_target.strftime('%Y-%m-%d'))
+        page.locator('#bpv-dyn-timeline input[type="time"]').fill(dt_target.strftime('%H:%M'))
+        page.locator('#bpv-dyn-timeline').get_by_role('button', name='按日期跳', exact=True).click()
+        page.wait_for_function("expected => document.querySelector('[data-bpv-dyn-hit=\"true\"]')?.getAttribute('dyn-id') === expected", arg=all_items[4]['id_str'], timeout=6000)
+        page.wait_for_timeout(450)
+
+        # Record reading position on idx=4 via 📌 记录当前位置, then also verify video-click auto-save on idx=7!
+        page.locator('#bpv-dyn-timeline').get_by_role('button', name='📌 记录当前位置', exact=True).click()
+        saved_info = page.locator('#bpv-dyn-timeline .bpv-tl-saved-info').inner_text()
+        assert f"测试投稿_{all_items[4]['bvid']}" in saved_info, saved_info
+        page.locator(f'.bili-dyn-item[dyn-id="{all_items[7]["id_str"]}"] a.bili-dyn-card-video').click()
+        saved_after_click = page.locator('#bpv-dyn-timeline .bpv-tl-saved-info').inner_text()
+        assert f"测试投稿_{all_items[7]['bvid']}" in saved_after_click, saved_after_click
+
+        # Visit 3: Reload page -> collapsed 📍 上次位置 pill appears, preserves previous session bookmark even on top scroll,
+        # and 1-click jumps straight to exact card idx=7 in 1 WBI-signed cursor request (offset = idx=6)!
+        pagination_calls.clear()
+        page.reload(wait_until='load')
+        page.locator('.bili-dyn-item').first.wait_for()
+        page.add_script_tag(content=source)
+        resume_pill = page.locator('#bpv-dyn-timeline .bpv-tl-resume-pill')
+        resume_pill.wait_for(state='visible')
+        assert f"测试投稿_{all_items[7]['bvid']}" in (resume_pill.get_attribute('title') or '')
+        # Simulate casual scroll near top on newly opened page -> must NOT overwrite previous session's 📍 上次位置 target!
+        page.mouse.wheel(0, 300)
+        page.wait_for_timeout(750)
+        assert f"测试投稿_{all_items[7]['bvid']}" in (resume_pill.get_attribute('title') or '')
+        resume_pill.click()
+        page.wait_for_function("expected => document.querySelector('[data-bpv-dyn-hit=\"true\"]')?.getAttribute('dyn-id') === expected", arg=all_items[7]['id_str'], timeout=6000)
+        assert pagination_calls == [all_items[6]['id_str']], f'Expected exact cursorAboveId jump [idx=6], got {pagination_calls}'
+        page.wait_for_timeout(300)
+
+        # Menu switch disables and cleans up panel and highlight.
+        page.evaluate('() => window.renderMenus()')
+        page.get_by_role('button', name='动态时间线跳转：开', exact=True).click()
+        assert page.locator('#bpv-dyn-timeline').count() == 0, 'Timeline panel not removed'
+        assert page.locator('[data-bpv-dyn-hit]').count() == 0, 'Highlight attribute not cleared'
+        assert not errors, errors
+        print(json.dumps({'dynamicTimelineJump': 'passed', 'firstVisitPages': first_visit_pages, 'reloadJumpPages': 1, 'gapJumpPages': 1, 'resumeLastSeenPages': 1}, ensure_ascii=True), flush=True)
+        return True
+    except Exception as error:
+        import traceback
+        print(json.dumps({'dynamicTimelineJump': 'failed', 'error': repr(error), 'trace': traceback.format_exc(), 'pageErrors': errors}, ensure_ascii=True), flush=True)
+        return False
+    finally:
+        context.close()
+
+
 def run(origin):
     check_metadata()
     failed = False
@@ -357,6 +662,7 @@ def run(origin):
             failed |= not check_saved_switches(browser, origin)
             failed |= not check_ssr_hydration(browser)
             failed |= not check_dynamic_feed_bg_open(browser)
+            failed |= not check_dynamic_timeline_jump(browser)
         finally:
             browser.close()
     return 1 if failed else 0
